@@ -34,11 +34,14 @@ function load({live=true,accepted=true,failOnce=false}={}) {
   const dom=Object.fromEntries([...source.matchAll(/\bid="([^"]+)"/g)].map(([,id])=>[id,new Field(id)]));
   const inputs=new Field('inputs'),doc=new Field('document'),win=new Field('window');
   dom.weight.value='light';
-  dom.ads.checked=dom.agree.checked=false;
+  dom.agree.checked=false;
   const cityLinks=[...source.matchAll(/data-pref="([^"]+)" data-city="([^"]+)"/g)].map(([,pref,city])=>Object.assign(new Field(city),{dataset:{pref,city}}));
   Object.assign(doc,{getElementById:id=>dom[id],createElement:t=>new Field(t),querySelector:s=>s==='.inputs'?inputs:{content:'live'},querySelectorAll:s=>s==='[data-city]'?cityLinks:[new Field(),new Field(),new Field()]});
   const calls=[],events=[];
-  win.CharterAds=makeAds({active:live,allowed:()=>dom.ads.checked,loadTag(){events.push('tag');},event(...a){events.push(a);}});
+  const saved=new Map();
+  win.localStorage={getItem:k=>saved.get(k)||null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)};
+  win.CharterPreferences=require('../js/preferences')(win,doc);
+  win.CharterAds=makeAds({active:live,allowed:()=>win.CharterPreferences.allowed(),loadTag(){events.push('tag');},event(...a){events.push(a);}});
   const localRates={...rates,nowInJapan:()=> '2027-01-02T08:00'};
   const context={CharterRates:localRates,CharterIntake:{...intake,validate:b=>intake.validate(b,localRates.nowInJapan())},document:doc,window:win,Option:class {constructor(label,value){Object.assign(this,{label,value});}},
     location:{search:'?gad_campaignid=456',origin:live?'https://medialphaplus.tokyo':'null'},navigator:{clipboard:{async writeText(){}}},Event,URL,URLSearchParams,crypto:require('node:crypto').webcrypto,AbortController,setTimeout,clearTimeout,
@@ -58,11 +61,12 @@ function load({live=true,accepted=true,failOnce=false}={}) {
     await change('origin','板橋区');
     const sample={name:'テスト',phone:'00000000000',email:'demo@example.invalid',company:'テスト企業',goods:'部品',volume:'1箱',pickAddress:'テスト1',dropAddress:'テスト2'};
     for(const [id,v] of Object.entries(sample))dom[id].value=v;
-    dom.agree.checked=true;dom.ads.checked=ads;
+    dom.agree.checked=true;
+    if(ads!==null)await (ads?dom.cookieAllow:dom.cookieDecline).fire('click');
   }
   const review=()=>dom.requestForm.fire('submit');
   const submit=()=>dom.submitRequest.fire('click');
-  return {dom,change,cityLinks,calls,events,fill,review,submit};
+  return {dom,change,cityLinks,calls,events,fill,review,submit,win,doc,context};
 }
 test('前日集荷の補助、料金と休日の連動、変更後に再確認',async()=>{
   const {dom,change,cityLinks,fill,review,submit,calls}=load();
@@ -135,4 +139,112 @@ test('広告の重複・テスト・無効ID・個人情報を除外',()=>{
   assert.equal(campaignId('?gad_campaignid=42',false),null);
   assert.equal(campaignId('?utm_source=google&utm_medium=cpc&utm_id=11',true),'11');
   assert.equal(campaignId('?mos_campaign=unverified',true),null);
+});
+
+test('見積依頼はポリシーの同意1つのみ。広告欄・確認表示なし',async()=>{
+  const markup=source.match(/<form id="requestForm"[\s\S]*?<\/form>/)[0];
+  assert.equal((markup.match(/type="checkbox"/g)||[]).length,1);
+  assert.match(markup,/id="agree"[^>]* required/);
+  assert.match(markup,/href="privacy.html"[^>]*>プライバシーポリシー<\/a>/);
+  assert.doesNotMatch(markup,/Google|Cookie|広告|id="ads"/);
+  assert.match(read('privacy.html'),/id="measurement"/);
+  const a=load();
+  await a.fill(true);a.dom.agree.checked=false;
+  await a.review();await a.submit();
+  assert.equal(a.calls.length,0);
+  a.dom.agree.checked=true;
+  await a.review();
+  assert.doesNotMatch(a.dom.reviewText.textContent,/計測|広告|Google|同意しない/);
+});
+test('選択しなくても依頼完了。広告タグとキャンペーンを送信しない',async()=>{
+  for(const state of [null,false]){
+    const a=load();await a.fill(state);await a.review();await a.submit();
+    assert.equal(a.dom.done.hidden,false);
+    assert.equal(a.calls[0].b.agree,true);
+    assert.equal(a.calls[0].b.ads,false);
+    assert.equal(a.calls[0].b.campaign,null);
+    assert.deepEqual(a.events,[]);
+  }
+});
+test('見積確認後の選択変更で入力を失わず、送信時の選択を反映',async()=>{
+  for(const optIn of [true,false]){
+    const a=load();await a.fill(!optIn);await a.review();
+    await a.dom.cookieEdit.fire('click');
+    assert.equal(a.dom.cookieOptions.hidden,false);
+    await (optIn?a.dom.cookieAllow:a.dom.cookieDecline).fire('click');
+    assert.equal(a.dom.cookieOptions.hidden,true);
+    assert.equal(a.dom.confirmation.hidden,false);
+    await a.submit();
+    assert.equal(a.calls[0].b.ads,optIn);
+    assert.equal(a.calls[0].b.campaign,optIn?'456':null);
+    assert.equal(a.events.length,optIn?2:0);
+  }
+});
+test('受付応答を待つ間に許可が取り消された場合も成果計測を停止',async()=>{
+  const a=load();await a.fill();await a.review();
+  const inflight=a.submit();
+  await a.dom.cookieDecline.fire('click');
+  await inflight;
+  assert.equal(a.dom.done.hidden,false);
+  assert.equal(a.calls[0].b.ads,true);
+  assert.deepEqual(a.events,[]);
+});
+test('選択はブラウザ内のみで、有効期限・別タブでの変更・拒否を反映',async()=>{
+  const createPreferences=require('../js/preferences');
+  let t=Date.now();
+  const a=load();
+  await a.fill(true);
+  const b=load();
+  b.win.localStorage=a.win.localStorage;
+  const prefs=createPreferences(b.win,b.doc,()=>Math.max(Date.now(),t));
+  assert.equal(prefs.allowed(),true);
+  assert.equal(b.dom.cookieOptions.hidden,true);
+  await a.dom.cookieDecline.fire('click');
+  assert.equal(prefs.allowed(),false);
+  await a.dom.cookieAllow.fire('click');
+  assert.equal(prefs.allowed(),true);
+  t=Date.now()+180*86400000+1;
+  assert.equal(prefs.allowed(),false);
+  assert.equal(b.dom.cookieOptions.hidden,false);
+  assert.equal(a.win.CharterPreferences.allowed(),false);
+});
+test('ストレージが制限された環境でも未選択時は送信可、明示選択はページ内で有効',async()=>{
+  for(const optIn of [true,false,null]){
+    const a=load();
+    Object.defineProperty(a.win,'localStorage',{get(){throw Error('storage unavailable');}});
+    await a.fill(optIn);await a.review();await a.submit();
+    assert.equal(a.calls[0].b.ads,optIn===true);
+    assert.equal(a.dom.done.hidden,false);
+    assert.equal(a.events.length,optIn===true?2:0);
+  }
+});
+test('Googleタグの実装は同意済みの本番受付でのみ読み込み、受付番号で重複防止',async()=>{
+  for(const state of [true,false,null]){
+    const a=load();
+    const loaded=[];
+    a.doc.head={append:tag=>loaded.push(tag.src)};
+    vm.runInNewContext(read('js/ads.js'),a.context);
+    await a.fill(state);await a.review();
+    assert.equal(loaded.length,0);
+    await a.submit();
+    if(!state){
+      assert.equal(loaded.length,0);assert.equal(a.win.dataLayer,undefined);
+      continue;
+    }
+    assert.deepEqual(loaded,['https://www.googletagmanager.com/gtag/js?id=AW-16540234234']);
+    assert.equal(a.win.CharterAds.success({accepted:true,ref,mode:'live',measure:true}),false);
+    const entries=a.win.dataLayer.map(x=>Array.from(x));
+    assert.equal(entries[0][2].ad_storage,'denied');
+    assert.equal(entries[1][2].ad_storage,'granted');
+    assert.equal(entries[0][2].ad_personalization,'denied');
+    const conversions=entries.filter(x=>x[1]==='conversion');
+    assert.equal(conversions.length,1);
+    assert.equal(conversions[0][2].transaction_id,ref);
+    assert.equal(conversions[0][2].send_to,'AW-16540234234/MhdjCJmNsZUcEPrj_849');
+    assert.doesNotMatch(JSON.stringify(entries),/example.invalid|テスト企業|00000000000|1箱|部品/);
+    await a.dom.cookieDecline.fire('click');
+    assert.equal(a.win.dataLayer.at(-1)[2].ad_user_data,'denied');
+    assert.equal(a.win.dataLayer.at(-1)[2].ad_storage,'denied');
+    assert.equal(a.win.CharterAds.success({accepted:true,ref:'MOS-'+'B'.repeat(24),mode:'live',measure:true}),false);
+  }
 });

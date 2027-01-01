@@ -32,10 +32,13 @@ else (()=>{
     $('formError').textContent=msg;
     $('formError').scrollIntoView({block:'center'});
   }
+  function canMeasure(){
+    try{return window.CharterPreferences?.allowed()===true;}
+    catch{return false;}
+  }
   function read(){
-    const ads=$('ads').checked;
     const contact=Object.fromEntries(Object.keys(size).map(k=>[k,$(k).value]));
-    return {route:current(),contact,ads,agree:$('agree').checked,trap:$('trap').value,campaign:campaignId(location.search,ads)};
+    return {route:current(),contact,agree:$('agree').checked,trap:$('trap').value};
   }
   function check(){
     render();
@@ -56,10 +59,10 @@ else (()=>{
     const result=check();
     if(!result)return;
     approved=result.body;
-    const {contact:c,description,s,ads}=result.data;
+    const {contact:c,description,s}=result.data;
     $('reviewText').textContent=[description,'',c.company+'　'+c.name+' 様',c.email,c.phone,'',
       '集荷先　東京都'+s.from+c.pickAddress,'納品先　'+s.pref+s.city+c.dropAddress,'お荷物　'+c.goods+' ／ '+c.volume,
-      c.notes?'ご要望　'+c.notes:null,'広告計測　'+(ads?'同意する':'同意しない')].filter(x=>x!==null).join('\n');
+      c.notes?'ご要望　'+c.notes:null].filter(x=>x!==null).join('\n');
     display(1);
   });
   function revision(){
@@ -89,7 +92,6 @@ else (()=>{
       $('doneBody').textContent='確認用です。送信・広告計測は行っていません。';
       $('customerMail').textContent=sample.recipient.subject+'\n\n'+sample.recipient.body;
       $('officeMail').textContent=sample.office.subject+'\n\n'+sample.office.body;
-      $('adFeedback').textContent='本番では、任意の計測に同意した方の受付完了時だけ成果を計測します。';
       $('examples').hidden=false;
       display(2);
       return;
@@ -102,11 +104,15 @@ else (()=>{
         key=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
         retryFor=approved;
       }
+      // Only attach campaign information at dispatch. Changing a preference is not a new quote.
+      const ads=canMeasure();
+      const campaign=campaignId(location.search,ads);
       const res=await fetch(endpoint,{method:'POST',mode:'cors',credentials:'omit',redirect:'error',cache:'no-store',
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({...JSON.parse(approved),key}),signal:ctrl.signal});
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({...JSON.parse(approved),ads,campaign,key}),signal:ctrl.signal});
       const ack=await res.json();
       if(!res.ok){
         if(res.status===429)return showError('送信回数が上限に達しました。時間をおくか、お電話でご相談ください。');
+        if(res.status===409&&ack.error==='duplicate')return showError('受付済みの可能性があります。確認メールをご覧いただくか、0120-843-297 にお問い合わせください。');
         if([409,422].includes(res.status)){display(0);return showError(ack.message||'最新の料金とご希望の日時を確認して、もう一度お試しください。');}
         return showError('現在、受付を確認できません。時間をおいて再試行するか、0120-843-297 にご相談ください。');
       }
@@ -115,8 +121,7 @@ else (()=>{
       $('doneBody').textContent='受付番号　'+ack.ref+'\n\n'+(ack.reply==='sent'?'受付確認メールを送信しました。':'メールの送信を確認できませんでした。再送信せず、受付番号をお控えください。')+
         '\n担当者が運行の可否と正式な料金をご連絡します。配車はまだ確定していません。';
       $('restart').textContent='別の見積りを依頼する';
-      const measure=result.data.ads&&$('ads').checked;
-      if(measure){try{window.CharterAds?.success(ack);}catch{/* Measurement cannot change the receipt. */}}
+      if(ads&&canMeasure()){try{window.CharterAds?.success(ack);}catch{/* Measurement cannot change the receipt. */}}
       form.reset();
       key=retryFor='';
       display(2);

@@ -19,19 +19,25 @@ function makeCharterAds({active, loadTag, event, allowed}) {
     if(!loaded||!enabled()||!['estimate_start','phone_click','quote_open','route_select','form_review'].includes(action))return;
     event('event','map_charter_'+action,{lp_site:'charter',lp_action:action});
   }
-  return {activity,success};
+  function updateConsent(allow){
+    if(!loaded)return;
+    const flag=allow?'granted':'denied';
+    event('consent','update',{ad_storage:flag,ad_user_data:flag,ad_personalization:'denied',analytics_storage:'denied'});
+  }
+  return {activity,success,updateConsent};
 }
 if(typeof module!=='undefined' && module.exports)module.exports=makeCharterAds;
 else {
   const active=location.origin==='https://medialphaplus.tokyo' && document.querySelector('meta[name="charter-mode"]').content==='live';
   function gtag(){(window.dataLayer=window.dataLayer||[]).push(arguments);}
-  window.CharterAds=makeCharterAds({active,event:gtag,allowed:()=>document.getElementById('ads').checked,
+  window.CharterAds=makeCharterAds({active,event:gtag,allowed:()=>window.CharterPreferences?.allowed()===true,
     loadTag(){
       window.gtag=gtag;
-      gtag('consent','default',{ad_storage:'granted',ad_user_data:'granted',ad_personalization:'denied',analytics_storage:'denied'});
+      gtag('consent','default',{ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',analytics_storage:'denied'});
+      gtag('consent','update',{ad_storage:'granted',ad_user_data:'granted'});
       gtag('js',new Date());
       gtag('set','allow_enhanced_conversions',false);
-      gtag('config', 'AW-16540234234');
+      gtag('config', 'AW-16540234234', {allow_ad_personalization_signals:false,send_page_view:false});
       const tag=document.createElement('script');
       tag.async=true;tag.src='https://www.googletagmanager.com/gtag/js?id=AW-16540234234';
       document.head.append(tag);
