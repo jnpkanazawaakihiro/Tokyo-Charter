@@ -132,3 +132,29 @@ document.querySelectorAll('a[href^="#"]').forEach(link => {
     }
   });
 });
+
+// MAP LP events v1. A link click is not a submitted form.
+(() => {
+  const site = 'charter';
+  // Only dedicated secondary Google Ads actions may be mapped here.
+  const secondaryLabels = {};
+  document.addEventListener('click', event => {
+    const link = event.target.closest?.('a[href]');
+    if (!link) return;
+    const url = new URL(link.href);
+    let action;
+    if (url.protocol === 'tel:') action = 'phone_click';
+    else if (url.protocol !== 'https:') return;
+    else if (url.hostname === 'lin.ee') action = 'line_click';
+    else if (url.hostname === 'medialphaplus.myshopify.com') {
+      if (url.pathname.startsWith('/pages/')) action = site === 'recruit' ? 'apply_open' : 'quote_open';
+      if (url.pathname.startsWith('/products/')) action = 'product_open';
+    }
+    if (!action || typeof window.gtag !== 'function') return;
+    window.gtag('event', 'map_' + site + '_' + action, {lp_site: site, lp_action: action});
+    const label = secondaryLabels[action];
+    if (label && /^[a-zA-Z0-9_-]+$/.test(label)) {
+      window.gtag('event', 'conversion', {send_to: 'AW-16540234234/' + label});
+    }
+  }, true);
+})();
