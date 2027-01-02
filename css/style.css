@@ -345,21 +345,17 @@ button:disabled{cursor:default;opacity:.58;transform:none}
 }
 
 /* Site controls are outside the quote form and never cover its fields. */
-.choice a,.policy-content a,.cookie-options a,.privacy-nav a,.privacy-nav button{text-decoration:underline;text-underline-offset:3px}
-.choice a,.cookie-options a,.policy-content a{color:var(--teal)}
+.choice a,.policy-content a,.privacy-nav a{text-decoration:underline;text-underline-offset:3px}
+.choice a,.policy-content a{color:var(--teal)}
 .choice label{display:inline;font-size:inherit;cursor:pointer}
 .cookie-options{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 22px;padding:16px 20px;margin:0 0 32px;background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:12px;font-size:14px;letter-spacing:.02em;line-height:1.7}
-.cookie-options a{white-space:nowrap;margin-inline-start:6px}
-.cookie-options:focus{outline:2px solid var(--teal)}
 .cookie-state{color:var(--teal);font-size:13px;margin:3px 0 0}
 .cookie-actions{display:flex;gap:10px;flex-wrap:wrap}
 .cookie-actions button{border-radius:7px;border:1px solid var(--teal);color:var(--teal);min-width:112px;font-weight:700;padding:8px 14px;min-height:44px;line-height:1.4}
 .cookie-actions button:hover{background:#e9faf6}
 .cookie-actions button[aria-pressed=true]{color:white;background:var(--teal)}
 .privacy-nav{display:flex;align-items:center;flex-wrap:wrap;gap:0 24px;margin:12px 0 0;color:white}
-.privacy-nav a,.privacy-nav button{padding:10px 0;font-size:14px;min-height:44px}
-.privacy-nav span{font-size:13px;color:var(--mint)}
-.privacy-nav span:empty{display:none}
+.privacy-nav a{padding:10px 0;font-size:14px;min-height:44px}
 .policy-page .policy-return{font-weight:700;color:var(--teal);font-size:14px}
 .policy-content{max-width:816px;padding-block:64px 88px;line-height:1.95}
 .policy-content h1{font-size:clamp(24px,5vw,40px);margin:0 0 26px}

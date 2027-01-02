@@ -40,7 +40,18 @@ function load({live=true,accepted=true,failOnce=false}={}) {
   const calls=[],events=[];
   const saved=new Map();
   win.localStorage={getItem:k=>saved.get(k)||null,setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)};
-  win.CharterPreferences=require('../js/preferences')(win,doc);
+  const createPreferences=require('../js/preferences');
+  win.CharterPreferences=createPreferences(win,doc);
+  // The privacy page is separate from the form. Only the browser's saved preference is shared.
+  const policy=Object.fromEntries([...read('privacy.html').matchAll(/\bid="([^"]+)"/g)].map(([,id])=>[id,new Field(id)]));
+  const policyWin=new Field('policyWindow'),policyDoc=new Field('policyDocument');
+  policyDoc.getElementById=id=>policy[id];
+  Object.defineProperty(policyWin,'localStorage',{get:()=>win.localStorage});
+  createPreferences(policyWin,policyDoc);
+  async function choose(value){
+    await (value?policy.cookieAllow:policy.cookieDecline).fire('click');
+    for(const fn of win.events.storage||[])fn({key:'map.charter.measurement.v1'});
+  }
   win.CharterAds=makeAds({active:live,allowed:()=>win.CharterPreferences.allowed(),loadTag(){events.push('tag');},event(...a){events.push(a);}});
   const localRates={...rates,nowInJapan:()=> '2027-01-02T08:00'};
   const context={CharterRates:localRates,CharterIntake:{...intake,validate:b=>intake.validate(b,localRates.nowInJapan())},document:doc,window:win,Option:class {constructor(label,value){Object.assign(this,{label,value});}},
@@ -62,11 +73,11 @@ function load({live=true,accepted=true,failOnce=false}={}) {
     const sample={name:'テスト',phone:'00000000000',email:'demo@example.invalid',company:'テスト企業',goods:'部品',volume:'1箱',pickAddress:'テスト1',dropAddress:'テスト2'};
     for(const [id,v] of Object.entries(sample))dom[id].value=v;
     dom.agree.checked=true;
-    if(ads!==null)await (ads?dom.cookieAllow:dom.cookieDecline).fire('click');
+    if(ads!==null)await choose(ads);
   }
   const review=()=>dom.requestForm.fire('submit');
   const submit=()=>dom.submitRequest.fire('click');
-  return {dom,change,cityLinks,calls,events,fill,review,submit,win,doc,context};
+  return {dom,policy,choose,change,cityLinks,calls,events,fill,review,submit,win,doc,context};
 }
 test('前日集荷の補助、料金と休日の連動、変更後に再確認',async()=>{
   const {dom,change,cityLinks,fill,review,submit,calls}=load();
@@ -169,10 +180,9 @@ test('選択しなくても依頼完了。広告タグとキャンペーンを�
 test('見積確認後の選択変更で入力を失わず、送信時の選択を反映',async()=>{
   for(const optIn of [true,false]){
     const a=load();await a.fill(!optIn);await a.review();
-    await a.dom.cookieEdit.fire('click');
-    assert.equal(a.dom.cookieOptions.hidden,false);
-    await (optIn?a.dom.cookieAllow:a.dom.cookieDecline).fire('click');
-    assert.equal(a.dom.cookieOptions.hidden,true);
+    await a.choose(optIn);
+    assert.equal(a.policy.cookieOptions.hidden,false);
+    assert.equal(a.dom.cookieOptions,undefined);
     assert.equal(a.dom.confirmation.hidden,false);
     await a.submit();
     assert.equal(a.calls[0].b.ads,optIn);
@@ -183,7 +193,7 @@ test('見積確認後の選択変更で入力を失わず、送信時の選択�
 test('受付応答を待つ間に許可が取り消された場合も成果計測を停止',async()=>{
   const a=load();await a.fill();await a.review();
   const inflight=a.submit();
-  await a.dom.cookieDecline.fire('click');
+  await a.choose(false);
   await inflight;
   assert.equal(a.dom.done.hidden,false);
   assert.equal(a.calls[0].b.ads,true);
@@ -198,24 +208,25 @@ test('選択はブラウザ内のみで、有効期限・別タブでの変更�
   b.win.localStorage=a.win.localStorage;
   const prefs=createPreferences(b.win,b.doc,()=>Math.max(Date.now(),t));
   assert.equal(prefs.allowed(),true);
-  assert.equal(b.dom.cookieOptions.hidden,true);
-  await a.dom.cookieDecline.fire('click');
+  assert.equal(b.dom.cookieOptions,undefined);
+  await a.choose(false);
   assert.equal(prefs.allowed(),false);
-  await a.dom.cookieAllow.fire('click');
+  await a.choose(true);
   assert.equal(prefs.allowed(),true);
   t=Date.now()+180*86400000+1;
   assert.equal(prefs.allowed(),false);
-  assert.equal(b.dom.cookieOptions.hidden,false);
+  assert.equal(b.dom.cookieOptions,undefined);
   assert.equal(a.win.CharterPreferences.allowed(),false);
 });
-test('ストレージが制限された環境でも未選択時は送信可、明示選択はページ内で有効',async()=>{
+test('設定を保存できない場合も未計測で依頼を継続',async()=>{
   for(const optIn of [true,false,null]){
     const a=load();
     Object.defineProperty(a.win,'localStorage',{get(){throw Error('storage unavailable');}});
     await a.fill(optIn);await a.review();await a.submit();
-    assert.equal(a.calls[0].b.ads,optIn===true);
+    assert.equal(a.calls[0].b.ads,false);
     assert.equal(a.dom.done.hidden,false);
-    assert.equal(a.events.length,optIn===true?2:0);
+    assert.equal(a.events.length,0);
+    if(optIn!==null)assert.match(a.policy.cookieState.textContent,/保存できません/);
   }
 });
 test('Googleタグの実装は同意済みの本番受付でのみ読み込み、受付番号で重複防止',async()=>{
@@ -242,9 +253,31 @@ test('Googleタグの実装は同意済みの本番受付でのみ読み込み�
     assert.equal(conversions[0][2].transaction_id,ref);
     assert.equal(conversions[0][2].send_to,'AW-16540234234/MhdjCJmNsZUcEPrj_849');
     assert.doesNotMatch(JSON.stringify(entries),/example.invalid|テスト企業|00000000000|1箱|部品/);
-    await a.dom.cookieDecline.fire('click');
+    await a.choose(false);
     assert.equal(a.win.dataLayer.at(-1)[2].ad_user_data,'denied');
     assert.equal(a.win.dataLayer.at(-1)[2].ad_storage,'denied');
     assert.equal(a.win.CharterAds.success({accepted:true,ref:'MOS-'+'B'.repeat(24),mode:'live',measure:true}),false);
+  }
+});
+
+test('見積ページには同意の帯を表示せず、フッターからのみ設定ページを案内する',()=>{
+  assert.doesNotMatch(source,/cookieOptions|cookieAllow|cookieDecline|cookieEdit|許可する|許可しない|Google広告の効果測定/);
+  assert.match(source,/<footer>[\s\S]+href="privacy.html#settings"[^>]*>Cookie設定<\/a>/);
+  assert.match(source,/id="pricing"[^>]*>\s*<div class="eyebrow">QUICK ESTIMATE/);
+  const a=load();
+  assert.equal(a.win.CharterPreferences.allowed(),false);
+  assert.equal(a.dom.cookieOptions,undefined);
+  assert.equal(a.policy.cookieOptions.hidden,false);
+  assert.match(read('privacy.html'),/<section id="settings">/);
+});
+test('既存の許可・拒否を保持し、破損した設定を許可とみなさない',async()=>{
+  for(const allowed of [true,false,'yes',null]){
+    const a=load();
+    const key='map.charter.measurement.v1';
+    a.win.localStorage.setItem(key,JSON.stringify({allowed,until:Date.now()+86400000}));
+    await a.fill(null);await a.review();await a.submit();
+    assert.equal(a.calls[0].b.ads,allowed===true);
+    assert.equal(a.calls[0].b.campaign,allowed===true?'456':null);
+    assert.equal(a.events.length,allowed===true?2:0);
   }
 });
